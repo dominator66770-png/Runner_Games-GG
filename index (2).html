@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Parrot Runner — Dino Clone</title>
+<style>
+  :root{
+    --sky-day-top: #cfeffd;
+    --sky-day-bottom: #f7fff9;
+    --sky-night-top: #011026;
+    --sky-night-bottom: #001f3a;
+    --ground: #f5f3ea;
+    --hud-bg: rgba(255,255,255,0.9);
+    --accent: #0b6b32;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial,Helvetica;background:var(--sky-day-top);}
+  .wrap{max-width:1000px;margin:18px auto;padding:0 12px;text-align:center}
+  h1{margin:6px 0;color:#083a23}
+  #gameBox{position:relative;margin:0 auto;border-radius:12px;overflow:hidden;box-shadow:0 14px 40px rgba(2,30,15,0.08);}
+  canvas{display:block;background:transparent}
+  .hud{
+    position:absolute;left:12px;top:10px;padding:8px 10px;border-radius:10px;background:var(--hud-bg);font-weight:800;color:#074a2d;z-index:50;
+  }
+  .hud .right{position:absolute;right:12px;top:10px}
+  .overlay{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;
+    background:linear-gradient(rgba(255,255,255,0.85), rgba(255,255,255,0.7));backdrop-filter:blur(4px);z-index:60;
+  }
+  .startCard, .overCard{
+    background:linear-gradient(180deg,#ffffff,#f3fff6);padding:24px;border-radius:14px;box-shadow:0 12px 30px rgba(2,30,15,0.08);text-align:center;
+  }
+  .btn{
+    margin-top:14px;padding:10px 18px;border-radius:12px;border:0;background:linear-gradient(90deg,#2ecc71,#0f9d58);color:white;font-weight:900;cursor:pointer;
+  }
+  .small{font-size:13px;color:#145b32;margin-top:6px}
+  @media (max-width:560px){ .wrap{padding:0 8px} .hud{font-size:14px} .btn{padding:10px 14px} }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Parrot Runner 🦜</h1>
+    <div id="gameBox" style="width:880px;max-width:96%;">
+      <div class="hud" id="hudLeft">Score: <span id="score">0</span></div>
+      <div class="hud right" style="right:12px;left:auto">High: <span id="high">0</span></div>
+
+      <canvas id="game" width="880" height="300"></canvas>
+
+      <!-- Start overlay -->
+      <div class="overlay" id="startOverlay">
+        <div class="startCard">
+          <div style="font-size:22px;font-weight:900;color:#0b4b2e">START GAME</div>
+          <div class="small">Tap or press <strong>Space</strong> to jump • Avoid cactus</div>
+          <button id="startBtn" class="btn">START</button>
+        </div>
+      </div>
+
+      <!-- Game over overlay -->
+      <div class="overlay" id="overOverlay" style="display:none">
+        <div class="overCard">
+          <div style="font-size:28px;font-weight:900;color:#0b4b2e">CONGRATULATIONS 🎉</div>
+          <div style="margin-top:8px;font-weight:800;color:#074a2d">Your Score: <span id="finalScore">0</span></div>
+          <div class="small" style="margin-top:8px">High Score saved in your browser</div>
+          <button id="retryBtn" class="btn">PLAY AGAIN</button>
+        </div>
+      </div>
+
+    </div>
+    <div style="margin-top:12px;color:#0b4b2e;font-weight:700">Controls: <strong>Space</strong> (desktop) • tap screen (mobile)</div>
+  </div>
+
+<script>
+/* Parrot Runner — Dino-like clone
+   Single-file. Save as index.html and open.
+   Images from public hosts; fallbacks drawn if they fail.
+*/
+
+// Canvas setup
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const groundY = H - 40;
+
+// UI
+const startOverlay = document.getElementById('startOverlay');
+const overOverlay = document.getElementById('overOverlay');
+const startBtn = document.getElementById('startBtn');
+const retryBtn = document.getElementById('retryBtn');
+const scoreEl = document.getElementById('score');
+const highEl = document.getElementById('high');
+const finalScoreEl = document.getElementById('finalScore');
+
+// assets (CDN PNGs)
+const IMG = {
+  parrot: 'https://i.ibb.co/8m2HkWs/parrot.png',      // parrot
+  cactus: 'https://i.ibb.co/j4YzYJh/cactus.png',      // cactus
+  ground: 'https://i.ibb.co/vhZsBR6/ground.png',      // ground texture
+  cloud: 'https://i.ibb.co/5jB2cQX/cloud.png'         // cloud
+};
+
+// load images with fallback
+function loadImage(src){
+  return new Promise(res=>{
+    const i = new Image();
+    i.crossOrigin = 'anonymous';
+    i.onload = ()=>res(i);
+    i.onerror = ()=>res(null);
+    i.src = src;
+  });
+}
+
+// game state
+let sprites = {};
+let running=false, gameOver=false;
+let frame=0, score=0, highScore=0;
+let baseSpeed = 6;
+let speed = baseSpeed;
+let obstacles = [], clouds = [];
+let gravity = 0.75;
+
+// parrot (uses image if loaded)
+const parrot = {
+  x: 70, y: groundY-44, w: 44, h: 36, vy:0, jumpPower:-14, grounded:true, wing:0
+};
+
+// audio small beeps using WebAudio
+let audioCtx = null;
+function beep(f=880,t=0.04,v=0.02){
+  try{
+    if(!audioCtx) audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.value = v;
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + t);
+  }catch(e){}
+}
+
+// helper
+function rand(min,max){ return Math.random()*(max-min)+min; }
+
+// draw utilities
+function roundRect(ctx,x,y,w,h,r,fill){
+  ctx.fillStyle = fill;
+  const r2 = Math.min(r, h/2, w/2);
+  ctx.beginPath();
+  ctx.moveTo(x + r2, y);
+  ctx.lineTo(x + w - r2, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r2);
+  ctx.lineTo(x + w, y + h - r2);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r2, y + h);
+  ctx.lineTo(x + r2, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r2);
+  ctx.lineTo(x, y + r2);
+  ctx.quadraticCurveTo(x, y, x + r2, y);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// spawn obstacles (cactus)
+function spawnObstacle(){
+  // choose size & type
+  const size = Math.random() < 0.18 ? rand(34,60) : rand(20,36);
+  obstacles.push({ x: W + 30, y: groundY - size, w: size, h: size, type:'cactus', passed:false });
+}
+
+// spawn cloud
+function spawnCloud(){
+  clouds.push({ x: W + 40, y: rand(10,80), w: rand(60,110), h: rand(24,46) });
+}
+
+// update physics + objects
+function update(){
+  if(!running || gameOver) return;
+  frame++;
+
+  // speed increases smoothly with score (every 100 score add 0.5)
+  speed = baseSpeed + Math.floor(score/100) * 0.5;
+
+  // spawn obstacles: frequency reduces as speed increases
+  const spawnInterval = Math.max(45, Math.floor(110 - speed*3));
+  if(frame % spawnInterval === 0){
+    spawnObstacle();
+  }
+
+  // spawn clouds occasionally
+  if(frame % 180 === 0) spawnCloud();
+
+  // update parrot physics
+  parrot.vy += gravity;
+  parrot.y += parrot.vy;
+  parrot.wing += 0.18;
+  if(parrot.y + parrot.h >= groundY){
+    parrot.y = groundY - parrot.h;
+    parrot.vy = 0;
+    parrot.grounded = true;
+  } else {
+    parrot.grounded = false;
+  }
+
+  // move obstacles & check collisions
+  for(let i=obstacles.length-1;i>=0;i--){
+    const o = obstacles[i];
+    o.x -= speed;
+    if(!o.passed && o.x + o.w < parrot.x){
+      o.passed = true;
+      score += (o.w > 40 ? 20 : 10);
+      scoreEl.innerText = score;
+      // small beep on pass
+      if(score % 50 === 0) beep(900,0.05,0.02);
+    }
+    // collision AABB
+    if(parrot.x < o.x + o.w && parrot.x + parrot.w > o.x && parrot.y < o.y + o.h && parrot.y + parrot.h > o.y){
+      // hit
+      endGame();
+      return;
+    }
+    if(o.x + o.w < -40) obstacles.splice(i,1);
+  }
+
+  // move clouds
+  for(let i=clouds.length-1;i>=0;i--){
+    clouds[i].x -= 1.2;
+    if(clouds[i].x + clouds[i].w < -80) clouds.splice(i,1);
+  }
+
+  // continuous scoring
+  if(frame % 6 === 0){
+    score++;
+    scoreEl.innerText = score;
+  }
+
+  // day/night check (≥1000)
+  dayNight = (score >= 1000);
+}
+
+// draw everything
+let dayNight = false; // false=day, true=night
+function draw(){
+  // sky (day/night)
+  if(!dayNight){
+    // gradient day
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#cfeffd');
+    g.addColorStop(1,'#f7fff9');
+    ctx.fillStyle = g;
+  } else {
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#021430');
+    g.addColorStop(1,'#002a4a');
+    ctx.fillStyle = g;
+  }
+  ctx.fillRect(0,0,W,H);
+
+  // clouds
+  for(const c of clouds){
+    if(sprites.cloud) ctx.drawImage(sprites.cloud, c.x, c.y, c.w, c.h);
+    else drawCloudFallback(c);
+  }
+
+  // ground stripes
+  if(sprites.ground){
+    // tile ground
+    const gimg = sprites.ground;
+    const tileW = gimg.width;
+    for(let x=- (frame % tileW); x < W; x += tileW){
+      ctx.drawImage(gimg, x, groundY, tileW, H-groundY);
+    }
+  } else {
+    ctx.fillStyle = dayNight ? '#222' : '#e9e6dc';
+    ctx.fillRect(0,groundY, W, H-groundY);
+  }
+
+  // obstacles
+  for(const o of obstacles){
+    if(sprites.cactus){
+      ctx.drawImage(sprites.cactus, o.x, o.y, o.w, o.h);
+    } else {
+      drawCactusFallback(o.x, o.y, o.w, o.h);
+    }
+  }
+
+  // parrot draw (image or fallback)
+  if(sprites.parrot){
+    // flap effect: small vertical offset on flight
+    ctx.drawImage(sprites.parrot, parrot.x, parrot.y, parrot.w, parrot.h);
+  } else {
+    drawParrotFallback();
+  }
+
+  // HUD is in DOM; optionally draw small score top-right too (already in DOM)
+}
+
+// fallback drawings
+function drawParrotFallback(){
+  // simple rounded body + beak + stick
+  roundRect(ctx, parrot.x, parrot.y, parrot.w, parrot.h, 8, '#ff7b7b');
+  // beak
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.moveTo(parrot.x + parrot.w - 6, parrot.y + 12);
+  ctx.lineTo(parrot.x + parrot.w + 8, parrot.y + 18);
+  ctx.lineTo(parrot.x + parrot.w - 6, parrot.y + 24);
+  ctx.closePath(); ctx.fill();
+}
+function drawCactusFallback(x,y,w,h){
+  ctx.fillStyle = '#0f6b2f';
+  roundRect(ctx, x, y, w/3, h, 6, ctx.fillStyle);
+  roundRect(ctx, x - w/3, y + h*0.25, w/3, h*0.5, 6, ctx.fillStyle);
+  roundRect(ctx, x + w/3, y + h*0.25, w/3, h*0.5, 6, ctx.fillStyle);
+}
+function drawCloudFallback(c){
+  ctx.fillStyle = 'rgba(255,255,255,0.95)';
+  roundRect(ctx, c.x, c.y, c.w, c.h, 20, ctx.fillStyle);
+  roundRect(ctx, c.x+30, c.y-8, c.w*0.8, c.h+10, 20, ctx.fillStyle);
+}
+
+// game loop
+function loop(){
+  update();
+  draw();
+  if(!gameOver) requestAnimationFrame(loop);
+}
+
+// start / jump / end functions
+function jump(){
+  if(!running){
+    startGame();
+    return;
+  }
+  if(parrot.grounded && !gameOver){
+    parrot.vy = parrot.jumpPower;
+    parrot.grounded = false;
+    beep(880,0.05,0.02);
+  }
+}
+
+function startGame(){
+  // reset
+  running = true; gameOver=false; frame=0; score=0; obstacles=[]; clouds=[];
+  parrot.y = groundY - parrot.h; parrot.vy = 0; parrot.grounded=true;
+  baseSpeed = 6; speed = baseSpeed;
+  startOverlay.style.display = 'none';
+  overOverlay.style.display = 'none';
+  // load high score
+  const hs = parseInt(localStorage.getItem('parrot_high')||'0',10);
+  highScore = hs || 0; highEl.innerText = highScore;
+  scoreEl.innerText = score;
+  loop();
+}
+
+function endGame(){
+  gameOver = true; running=false;
+  finalScoreEl.innerText = score;
+  // update high score
+  if(score > highScore){
+    highScore = score;
+    localStorage.setItem('parrot_high', highScore);
+    highEl.innerText = highScore;
+  }
+  // show overlay after small delay
+  setTimeout(()=>{ overOverlay.style.display = 'flex'; startOverlay.style.display = 'none'; }, 200);
+  beep(220,0.18,0.06);
+}
+
+// load sprites and init
+async function init(){
+  // load images in parallel
+  const [p,c,g,cl] = await Promise.all([ loadImage(IMG.parrot), loadImage(IMG.cactus), loadImage(IMG.ground), loadImage(IMG.cloud) ]);
+  sprites.parrot = p;
+  sprites.cactus = c;
+  sprites.ground = g;
+  sprites.cloud = cl;
+
+  // set initial HUD high score
+  const hs = parseInt(localStorage.getItem('parrot_high')||'0',10);
+  highScore = hs || 0; highEl.innerText = highScore;
+
+  // event listeners
+  startBtn.addEventListener('click', ()=> jump());
+  retryBtn.addEventListener('click', ()=> { startGame(); });
+  // desktop keyboard
+  document.addEventListener('keydown', (e)=> {
+    if(e.code === 'Space' || e.code === 'ArrowUp'){ e.preventDefault(); jump(); }
+  });
+  // mobile tap
+  canvas.addEventListener('touchstart', (e)=>{ e.preventDefault(); jump(); }, {passive:false});
+  // click on canvas for desktop pointer
+  canvas.addEventListener('mousedown', ()=> jump());
+
+  // draw initial frame (title)
+  ctx.clearRect(0,0,W,H);
+  // initial sky
+  ctx.fillStyle = '#cfeffd'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle = '#ffffff'; ctx.font = '20px Inter, Arial'; ctx.textAlign='center';
+  ctx.fillText('Tap or press Space to start', W/2, H/2 + 80);
+
+  // optionally show a parrot preview if sprite loaded
+  if(sprites.parrot) ctx.drawImage(sprites.parrot, parrot.x, parrot.y, parrot.w, parrot.h);
+
+  // ready
+}
+
+init();
+</script>
+</body>
+</html>
